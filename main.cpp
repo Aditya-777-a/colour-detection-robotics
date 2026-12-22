@@ -7,15 +7,22 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <psapi.h>
+#else
 #include <sys/resource.h>
+#endif
 
 namespace {
 
 constexpr int kWidth = 640;
 constexpr int kHeight = 360;
 constexpr int kFps = 30;
-constexpr double kAssumedHfovDeg = 62.0;  
+constexpr double kAssumedHfovDeg = 62.0; 
 constexpr int kMinAreaPx = 250;          
+
 struct HsvRange {
     cv::Scalar lo;
     cv::Scalar hi;
@@ -24,7 +31,7 @@ struct HsvRange {
 struct Target {
     std::string name;
     std::vector<HsvRange> ranges;
-    cv::Scalar draw;                 
+    cv::Scalar draw;               
     cv::Point2f smooth{-1.f, -1.f};  
     int seen = 0;
     int missed = 0;
@@ -43,9 +50,20 @@ void onMouse(int event, int x, int y, int, void* userdata) {
 }
 
 long rssMb() {
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
+        return -1;
+    return long(pmc.PeakWorkingSetSize / (1024 * 1024));
+#else
     struct rusage ru {};
     if (getrusage(RUSAGE_SELF, &ru) != 0) return -1;
-    return ru.ru_maxrss / 1024;  
+#if defined(__APPLE__)
+    return ru.ru_maxrss / (1024 * 1024);  
+#else
+    return ru.ru_maxrss / 1024; 
+#endif
+#endif
 }
 
 int medianOf(std::vector<int>& v) {
@@ -80,7 +98,6 @@ ColourName classifyColour(cv::Vec3b bgr, cv::Vec3b hsv) {
         return {v < 75 ? "dark brown" : "brown", "brown", 85};
     if (h >= 28 && h <= 82 && v < 100 && s < 150)
         return {"dark brown-green (shadow)", "d-brn", 72};
-    
     if (s < 85) {
         if (h >= 28 && h <= 82) return {"brown-green tint", "d-brn", 70};
         if (h >= 83 && h <= 130) return {"blue-grey", "b-gry", 70};
@@ -88,7 +105,7 @@ ColourName classifyColour(cv::Vec3b bgr, cv::Vec3b hsv) {
         return {"warm grey", "w-gry", 70};
     }
     if (h >= 21 && h <= 40 && !(r > 130 && g > 110 && b < r - 50))
-        return {"brown", "brown", 78};  // not yellow without R+G high
+        return {"brown", "brown", 78};  /
     if (h >= 37 && h <= 82 && !(g > r + 14 && g > b + 14 && v > 75))
         return {"dark brown-green (shadow)", "d-brn", 74};
     if (s < 55) {
@@ -185,14 +202,13 @@ bool sampleTarget(const cv::Mat& hsv, cv::Point p, Target& out) {
     return true;
 }
 
-
 struct LightController {
     double mean = 118.0;
     double gamma = 1.0;       
     double wb[3] = {1.0, 1.0, 1.0};  
     double blackOff[3] = {0, 0, 0};  
     bool lowContrast = false;
-    cv::Mat lut;             
+    cv::Mat lut;              
     double lutGamma = -1.0;
     double lutWb[3] = {-1.0, -1.0, -1.0};
     double lutOff[3] = {-1.0, -1.0, -1.0};
@@ -220,7 +236,7 @@ struct LightController {
             if (cum >= n * 95 / 100) { p95 = i; break; }
         }
         if (p95 - p5 < 45) lowContrast = true;  
-        else if (p95 - p5 > 90) lowContrast = false;  
+        else if (p95 - p5 > 90) lowContrast = false; 
 
         double target = 1.0;
         if (mean < 95.0 || mean > 140.0) {
@@ -228,10 +244,9 @@ struct LightController {
             target = std::log(118.0 / 255.0) / std::log(m / 255.0);
             target = std::clamp(target, 0.55, 1.90);
         }
-        gamma += 0.18 * (target - gamma);  
+        gamma += 0.18 * (target - gamma);  /
 
-        
-        double sumC[3] = {0, 0, 0};
+=        double sumC[3] = {0, 0, 0};
         double sumDark[3] = {0, 0, 0};
         int neutral = 0, dark = 0;
         for (int y = 0; y < small.rows; ++y) {
@@ -305,7 +320,6 @@ struct LightController {
         cv::LUT(frame, lut, frame);
     }
 
-    
     int sFloor() const { return mean < 70 ? 45 : (mean > 175 ? 95 : 70); }
     int vFloor() const { return mean < 70 ? 25 : (mean > 175 ? 55 : 40); }
 };
@@ -322,10 +336,9 @@ std::vector<Target> presetTargets() {
     };
 }
 
-}  // namespace
-
+}  
 int main() {
-    cv::VideoCapture cap(0, cv::CAP_V4L2);
+    cv::VideoCapture cap(0, cv::CAP_ANY);
     if (!cap.isOpened()) cap.open(0);
     if (!cap.isOpened()) {
         std::cerr << "Camera 0 not opened. Check: ls /dev/video* ; "
@@ -336,8 +349,8 @@ int main() {
     cap.set(cv::CAP_PROP_FRAME_WIDTH, kWidth);
     cap.set(cv::CAP_PROP_FRAME_HEIGHT, kHeight);
     cap.set(cv::CAP_PROP_FPS, kFps);
-    cap.set(cv::CAP_PROP_BUFFERSIZE, 1); 
-    cap.set(cv::CAP_PROP_AUTO_EXPOSURE, 3); 
+    cap.set(cv::CAP_PROP_BUFFERSIZE, 1);  
+    cap.set(cv::CAP_PROP_AUTO_EXPOSURE, 3);  
     cap.set(cv::CAP_PROP_AUTO_WB, 1);
     std::cout << "Camera actual: " << cap.get(cv::CAP_PROP_FRAME_WIDTH)
               << "x" << cap.get(cv::CAP_PROP_FRAME_HEIGHT)
@@ -351,8 +364,8 @@ int main() {
     bool hasSampled = false;
     bool targetOnly = false;
     bool showMask = false;
-    bool showGrid = true;    
-    bool showDetail = true;  
+    bool showGrid = true;   
+    bool showDetail = true; 
     bool showObjects = false;  
     cv::Point detailPoint{kWidth / 2, kHeight / 2};
 
@@ -386,7 +399,7 @@ int main() {
 
         cv::medianBlur(frame, blurred, 3);
         cv::cvtColor(blurred, hsv, cv::COLOR_BGR2HSV);
-        if (light.lowContrast) { 
+        if (light.lowContrast) {  
             cv::split(hsv, channels);
             clahe->apply(channels[2], channels[2]);
             cv::merge(channels, hsv);
@@ -458,7 +471,7 @@ int main() {
             const int h = stats.at<int>(best, cv::CC_STAT_HEIGHT);
             const double fill = static_cast<double>(bestArea) / (w * h);
             const double nx = (t.smooth.x - frame.cols / 2.0) /
-                              (frame.cols / 2.0);  
+                              (frame.cols / 2.0);   
             const double ny = (t.smooth.y - frame.rows / 2.0) /
                               (frame.rows / 2.0);
             const double steerDeg = nx * kAssumedHfovDeg / 2.0;
@@ -482,7 +495,7 @@ int main() {
             }
         }
 
-=        if (showGrid && !showMask) {
+        if (showGrid && !showMask) {
             const int cellW = frame.cols / 12;
             const int cellH = frame.rows / 7;
             for (int gy = 0; gy < 7; ++gy) {
